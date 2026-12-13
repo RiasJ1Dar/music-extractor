@@ -50,18 +50,42 @@ function Find-DL {
     if (Test-Path $p) { return $p }
     return $null
 }
-function Download($url, $out) {
+# Programs this script downloads, unpacks and runs. Each is pinned to one release and checked
+# against its SHA-256, so a replaced or corrupted file stops the install instead of running.
+# To move to a newer release change the URL and the hash together; the hash is the asset's
+# "digest" on its GitHub release page.
+$ffmpegUrl = 'https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-essentials_build.zip'
+$ffmpegSha256 = 'b9bbbb3acece000cbeec994f856649354e52c773807841e78908374b24d658fd'
+$uvUrl = 'https://github.com/astral-sh/uv/releases/download/0.13.15/uv-x86_64-pc-windows-msvc.zip'
+$uvSha256 = 'acd56d3aa1f34368c52f7f5d3230abdf3e17f43247c396c0096821f5219b5c6c'
+
+function Test-Sha256($path, $sha256) {
+    return (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -eq $sha256
+}
+function Download($url, $out, $sha256) {
     # finished = file present, no Downloader state left, our .ok marker written
-    if ((Test-Path $out) -and (Test-Path "$out.ok") -and -not (Test-Path "$out.dlpart")) { Info "already downloaded: $(Split-Path $out -Leaf)"; return }
+    # $sha256 is optional; when given, the file must match it before it counts as downloaded
+    $name = Split-Path $out -Leaf
+    if ((Test-Path $out) -and (Test-Path "$out.ok") -and -not (Test-Path "$out.dlpart")) {
+        if (-not $sha256 -or (Test-Sha256 $out $sha256)) { Info "already downloaded: $name"; return }
+        Info "cached $name does not match its SHA-256, downloading again"
+        Remove-Item $out, "$out.ok" -Force -ErrorAction SilentlyContinue
+    }
     $dl = Find-DL
-    Info "downloading $(Split-Path $out -Leaf)$(if ($dl) { ' (Downloader)' })"
+    Info "downloading $name$(if ($dl) { ' (Downloader)' })"
     for ($i = 1; $i -le 3; $i++) {
         try {
             if ($dl) { Run $dl --lang en get $url -o $out }        # resumes from its own state file
             else { Invoke-WebRequest $url -OutFile $out -UseBasicParsing }
-            Set-Content "$out.ok" 'ok'; return
+            break
         } catch { if ($i -eq 3) { throw }; Info "retry ${i}: $($_.Exception.Message)"; Start-Sleep 5 }
     }
+    if ($sha256 -and -not (Test-Sha256 $out $sha256)) {
+        $got = (Get-FileHash -LiteralPath $out -Algorithm SHA256).Hash.ToLower()
+        Remove-Item $out -Force -ErrorAction SilentlyContinue
+        throw "SHA-256 mismatch for ${name}: expected $sha256, got $got. The file was deleted."
+    }
+    Set-Content "$out.ok" 'ok'
 }
 function Find-FFmpeg {
     $c = Get-Command ffmpeg -ErrorAction SilentlyContinue
@@ -84,7 +108,7 @@ try {
     }
     if (-not $ff) {
         $zip = Join-Path $env:TEMP 'musicx-ffmpeg.zip'; $tmp = Join-Path $env:TEMP 'musicx-ffmpeg'
-        Download 'https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip' $zip
+        Download $ffmpegUrl $zip $ffmpegSha256
         if (Test-Path $tmp) { Remove-Item $tmp -Recurse -Force }
         Expand-Archive $zip $tmp
         New-Item -ItemType Directory -Force $tools | Out-Null
@@ -123,7 +147,7 @@ try {
     if (-not $uv -and (Test-Path "$tools\uv\uv.exe")) { $uv = "$tools\uv\uv.exe" }
     if (-not $uv) {
         $zip = Join-Path $env:TEMP 'musicx-uv.zip'
-        Download 'https://github.com/astral-sh/uv/releases/latest/download/uv-x86_64-pc-windows-msvc.zip' $zip
+        Download $uvUrl $zip $uvSha256
         New-Item -ItemType Directory -Force "$tools\uv" | Out-Null
         Expand-Archive $zip "$tools\uv" -Force
         Remove-Item $zip, "$zip.ok" -Force -ErrorAction SilentlyContinue
